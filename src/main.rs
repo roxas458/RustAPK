@@ -67,6 +67,22 @@ impl App {
             }
         });
     }
+    fn review_licenses(&mut self) {
+        let Some(dir) = self.project.as_ref() else { return };
+        let tools = toolchain::detect(dir);
+        let (Some(sdk), Some(manager)) = (&tools.sdk, &tools.sdkmanager) else {
+            self.log.push_str("SDK Manager not detected. Prepare Android tools first.\n"); return;
+        };
+        let mut cmd = Command::new("cmd.exe");
+        // A separate visible console lets the user read and answer each license prompt.
+        cmd.args(["/D", "/K"]).arg(manager).arg(format!("--sdk_root={}", sdk.display())).arg("--licenses");
+        tools.apply(&mut cmd);
+        #[cfg(windows)] { use std::os::windows::process::CommandExt; cmd.creation_flags(0x00000010); }
+        match cmd.spawn() {
+            Ok(_) => self.log.push_str("Review licenses in the console, close it, then retry the build.\n"),
+            Err(e) => self.log.push_str(&format!("{e}\n")),
+        }
+    }
     fn install_sdk(&mut self) {
         let Some(dir) = self.project.as_ref() else { return };
         let tools = toolchain::detect(dir);
@@ -158,6 +174,7 @@ impl eframe::App for App {
             });
             if ui.add_enabled(!self.running && self.project.is_some(), egui::Button::new(if ru { "Собрать APK" } else { "Build APK" })).clicked() { self.start(); }
             if ui.add_enabled(!self.running && self.project.is_some(), egui::Button::new(if ru { "Установить зависимости SDK" } else { "Install SDK dependencies" })).clicked() { self.install_sdk(); }
+            if ui.add_enabled(!self.running && self.project.is_some(), egui::Button::new(if ru { "Просмотреть лицензии SDK" } else { "Review SDK licenses" })).clicked() { self.review_licenses(); }
             if ui.add_enabled(!self.running && self.project.is_some(), egui::Button::new(if ru { "Подготовить Java" } else { "Prepare Java" })).clicked() { self.prepare_java(); }
             ui.collapsing(if ru { "Установка инструментов (проверенный ZIP)" } else { "Install tools (verified ZIP)" }, |ui| {
                 ui.add_enabled_ui(!self.running, |ui| {

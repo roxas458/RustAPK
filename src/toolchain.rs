@@ -23,7 +23,16 @@ pub fn detect(project: &Path) -> Toolchain {
         javas.push(managed.clone());
         javas.extend(children(&managed));
     }
-    let java = javas.into_iter().find(|p| p.join("bin/java.exe").is_file() && p.join("bin/javac.exe").is_file());
+    let hint = crate::requirements::detect(project).java_hint;
+    let java = javas.into_iter().find(|p| {
+        if !p.join("bin/java.exe").is_file() || !p.join("bin/javac.exe").is_file() { return false; }
+        let major = std::fs::read_to_string(p.join("release")).ok().and_then(|s| {
+            let v = s.lines().find_map(|l| l.strip_prefix("JAVA_VERSION="))?.trim_matches('"');
+            let v = v.strip_prefix("1.").unwrap_or(v);
+            v.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u32>().ok()
+        });
+        hint.map(|h| major == Some(h)).unwrap_or(true)
+    });
     let mut sdks = Vec::new();
     if let Ok(s) = std::fs::read_to_string(project.join("local.properties")) {
         for line in s.lines() {

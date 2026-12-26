@@ -18,6 +18,11 @@ pub fn detect(project: &Path) -> Toolchain {
         javas.push(p.join("Android/Android Studio/jbr"));
         for vendor in ["Java", "Eclipse Adoptium", "Microsoft"] { javas.extend(children(&p.join(vendor))); }
     }
+    if let Ok(root) = crate::download::root() {
+        let managed = root.join("jdk/managed");
+        javas.push(managed.clone());
+        javas.extend(children(&managed));
+    }
     let java = javas.into_iter().find(|p| p.join("bin/java.exe").is_file() && p.join("bin/javac.exe").is_file());
     let mut sdks = Vec::new();
     if let Ok(s) = std::fs::read_to_string(project.join("local.properties")) {
@@ -28,12 +33,14 @@ pub fn detect(project: &Path) -> Toolchain {
     sdks.extend(env_path("ANDROID_HOME"));
     sdks.extend(env_path("ANDROID_SDK_ROOT"));
     if let Some(p) = env_path("LOCALAPPDATA") { sdks.push(p.join("Android/Sdk")); }
+    if let Ok(root) = crate::download::root() { sdks.push(root.join("android-sdk")); }
     let sdk = sdks.into_iter().find(|p| p.is_dir());
     let ndk = sdk.as_ref().and_then(|p| children(&p.join("ndk")).into_iter().find(|p| p.join("source.properties").is_file()));
     let sdkmanager = sdk.as_ref().and_then(|p| {
         let root = p.join("cmdline-tools");
         let mut candidates = vec![root.join("latest")];
         candidates.extend(children(&root));
+        candidates.push(root.join("managed/cmdline-tools"));
         candidates.into_iter().map(|p| p.join("bin/sdkmanager.bat")).find(|p| p.is_file())
     });
     Toolchain { java, sdk, ndk, sdkmanager }

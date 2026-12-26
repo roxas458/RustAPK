@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use eframe::egui;
 mod toolchain;
+mod provision;
 use std::{path::PathBuf, process::{Command, Stdio}, io::{BufRead, BufReader}, sync::mpsc, thread};
 
 enum Event { Log(String), Done(bool) }
@@ -15,6 +16,19 @@ struct App {
     running: bool,
 }
 impl App {
+    fn install_sdk(&mut self) {
+        let Some(dir) = self.project.as_ref() else { return };
+        let tools = toolchain::detect(dir);
+        let (Some(sdk), Some(manager)) = (&tools.sdk, &tools.sdkmanager) else {
+            self.log.push_str("Android SDK command-line tools not detected. Bootstrap installation is not available yet.\n");
+            return;
+        };
+        let packages = provision::missing(sdk);
+        if packages.is_empty() { self.log.push_str("API 35 package set already installed.\n"); return; }
+        let mut cmd = provision::install_command(manager, &packages);
+        tools.apply(&mut cmd);
+        self.run_command(cmd);
+    }
     fn start(&mut self) {
         let Some(dir) = self.project.clone() else { return };
         let task = if self.release { "assembleRelease" } else { "assembleDebug" };
@@ -23,15 +37,18 @@ impl App {
             return;
         }
         let tools = toolchain::detect(&dir);
+        self.log = tools.report();
+        let mut cmd = Command::new("cmd.exe");
+        tools.apply(&mut cmd);
+        cmd.args(["/D", "/C", "gradlew.bat", task, "--console=plain", "--build-cache"])
+            .current_dir(dir).stdout(Stdio::piped()).stderr(Stdio::piped());
+        self.run_command(cmd);
+    }
+    fn run_command(&mut self, mut cmd: Command) {
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         self.running = true;
-        self.log = tools.report();
         thread::spawn(move || {
-            let mut cmd = Command::new("cmd.exe");
-            tools.apply(&mut cmd);
-            cmd.args(["/D", "/C", "gradlew.bat", task, "--console=plain", "--build-cache"])
-                .current_dir(dir).stdout(Stdio::piped()).stderr(Stdio::piped());
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;
@@ -61,7 +78,7 @@ impl eframe::App for App {
             for event in rx.try_iter() {
                 match event {
                     Event::Log(line) => { self.log.push_str(&line); self.log.push('\n'); }
-                    Event::Done(ok) => { self.running = false; self.log.push_str(if ok { "\nBUILD SUCCESS\n" } else { "\nBUILD FAILED\n" }); }
+                    Event::Done(ok) => { self.running = false; self.log.push_str(if ok { "\nTASK SUCCESS\n" } else { "\nTASK FAILED\n" }); }
                 }
             }
         }
@@ -82,6 +99,7 @@ impl eframe::App for App {
                 ui.radio_value(&mut self.release, true, "Release");
             });
             if ui.add_enabled(!self.running && self.project.is_some(), egui::Button::new(if ru { "Собрать APK" } else { "Build APK" })).clicked() { self.start(); }
+            if ui.add_enabled(!self.running && self.project.is_some(), egui::Button::new(if ru { "Установить SDK API 35" } else { "Install SDK API 35" })).clicked() { self.install_sdk(); }
             if self.running { ui.spinner(); }
             ui.separator();
             egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| { ui.monospace(&self.log); });

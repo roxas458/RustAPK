@@ -15,7 +15,13 @@ pub fn install_zip(url: &str, expected: &str, destination: &Path, cancel: &Atomi
     fs::create_dir_all(parent)?;
     let stage = tempfile::tempdir_in(parent)?;
     let mut archive = tempfile::tempfile_in(parent)?;
-    let client = reqwest::blocking::Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(1800)).redirect(reqwest::redirect::Policy::none()).build()?;
+    let client = reqwest::blocking::Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(1800)).redirect(reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 5 || attempt.url().scheme() != "https" { return attempt.error("Unsafe redirect"); }
+        match attempt.url().host_str() {
+            Some("github.com" | "release-assets.githubusercontent.com" | "objects.githubusercontent.com" | "download.java.net" | "dl.google.com") => attempt.follow(),
+            _ => attempt.error("Unexpected redirect host"),
+        }
+    })).build()?;
     let mut response = client.get(url).send()?.error_for_status()?;
     if !response.status().is_success() { return Err("Unexpected download status".into()); }
     let total = response.content_length();

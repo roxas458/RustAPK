@@ -26,11 +26,16 @@ struct App {
     progress: Option<(u64, Option<u64>)>,
     artifacts: Vec<PathBuf>,
     saved: Option<settings::Settings>,
+    environment: Option<(bool,bool,bool)>,
+    applied_theme: Option<bool>,
 }
 impl App {
+    fn refresh_environment(&mut self) {
+        self.environment = self.project.as_ref().map(|p| { let t = toolchain::detect(p); (t.java.is_some(), t.sdkmanager.is_some(), p.join("gradlew.bat").is_file()) });
+    }
     fn load() -> Self {
         let saved = settings::load();
-        Self { project: saved.project.clone().filter(|p| p.is_dir()), release: saved.release, russian: saved.russian, light: saved.light, saved: Some(saved), ..Self::default() }
+        let mut app = Self { project: saved.project.clone().filter(|p| p.is_dir()), release: saved.release, russian: saved.russian, light: saved.light, saved: Some(saved), ..Self::default() }; app.refresh_environment(); app
     }
     fn prepare_java(&mut self) {
         let Some(dir) = self.project.as_ref() else { return };
@@ -152,26 +157,34 @@ impl App {
 }
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        let mut finished = false;
         if let Some(rx) = &self.rx {
-            for event in rx.try_iter() {
+            for event in rx.try_iter().take(256) {
                 match event {
                     Event::Log(line) => { self.log.push_str(&line); self.log.push('\n'); }
                     Event::Artifacts(paths) => { self.artifacts = paths; }
                     Event::Progress(n, total) => { self.progress = Some((n, total)); }
-                    Event::Done(ok) => { self.running = false; self.cancel_download = None; self.log.push_str(if ok { "\nTASK SUCCESS\n" } else { "\nTASK FAILED\n" }); }
+                    Event::Done(ok) => { finished = true; self.running = false; self.cancel_download = None; self.log.push_str(if ok { "\nTASK SUCCESS\n" } else { "\nTASK FAILED\n" }); }
                 }
             }
         }
+        if finished { self.rx = None; self.refresh_environment(); }
         let ru = self.russian;
         let tr = |a: &'static str,b: &'static str| if ru { a } else { b };
+        if self.applied_theme != Some(self.light) {
         let mut visuals = if self.light { egui::Visuals::light() } else { egui::Visuals::dark() };
         visuals.selection.bg_fill = egui::Color32::from_rgb(39,112,185);
+        visuals.panel_fill = if self.light { egui::Color32::from_rgb(244,246,250) } else { egui::Color32::from_rgb(18,23,32) };
+        visuals.widgets.noninteractive.bg_fill = if self.light { egui::Color32::WHITE } else { egui::Color32::from_rgb(27,34,46) };
+        visuals.widgets.inactive.bg_fill = if self.light { egui::Color32::from_rgb(226,232,240) } else { egui::Color32::from_rgb(39,49,65) };
         ctx.set_visuals(visuals);
+        self.applied_theme = Some(self.light);
+        }
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                ui.heading("RustAPK");
-                ui.weak("0.1.0");
+                ui.label(egui::RichText::new("RustAPK").size(27.0).strong());
+                ui.label(egui::RichText::new("v0.1.0").small().color(egui::Color32::from_rgb(100,155,220)));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.checkbox(&mut self.light, tr("Светлая тема","Light theme"));
                     ui.checkbox(&mut self.russian, "Русский");
@@ -191,6 +204,7 @@ impl eframe::App for App {
                             self.log = toolchain::detect(&p).report();
                             self.project = Some(p);
                             self.artifacts.clear();
+                            self.refresh_environment();
                         }
                     }
                     ui.label(self.project.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| tr("Проект не выбран","No project selected").into()));
@@ -208,11 +222,17 @@ impl eframe::App for App {
                 // Use cached detection output instead of scanning the disk every frame.
                 if self.project.is_none() { ui.weak(tr("Выберите проект для проверки JDK, SDK и Gradle","Select a project to inspect JDK, SDK and Gradle")); }
                 else if self.running { ui.weak(tr("Выполняется операция","Operation in progress")); }
-                else { ui.label(tr("Сведения об окружении доступны в журнале","Environment details are available in the log")); }
+                else if let Some((java,sdk,gradle)) = self.environment {
+                    ui.columns(3, |cols| {
+                        for (i,(name,ready)) in [("JDK",java),("Android SDK",sdk),("Gradle Wrapper",gradle)].into_iter().enumerate() {
+                            cols[i].group(|ui| { ui.label(egui::RichText::new(name).strong()); ui.label(egui::RichText::new(if ready { tr("● Готово","● Detected") } else { tr("○ Не найдено","○ Missing") }).color(if ready { egui::Color32::from_rgb(55,170,115) } else { egui::Color32::from_rgb(205,145,65) })); });
+                        }
+                    });
+                }
                 ui.horizontal_wrapped(|ui| {
                     let enabled = !self.running && self.project.is_some();
                     if ui.add_enabled(enabled,egui::Button::new(tr("Проверить окружение","Inspect environment"))).clicked() {
-                        if let Some(p) = &self.project { self.log = format!("{}\\nGradle: {:?}",toolchain::detect(p).report(),requirements::detect(p).gradle); }
+                        self.refresh_environment(); if let Some(p) = &self.project { self.log = format!("{}\\nGradle: {:?}",toolchain::detect(p).report(),requirements::detect(p).gradle); }
                     }
                     if ui.add_enabled(enabled,egui::Button::new(tr("Подготовить Java","Prepare Java"))).clicked() { self.prepare_java(); }
                     if ui.add_enabled(enabled,egui::Button::new(tr("Пакеты SDK","SDK packages"))).clicked() { self.install_sdk(); }
@@ -221,7 +241,7 @@ impl eframe::App for App {
             });
             ui.horizontal(|ui| {
                 let enabled = !self.running && self.project.is_some();
-                if ui.add_enabled(enabled, egui::Button::new(egui::RichText::new(tr("Собрать APK","Build APK")).size(19.0)).min_size(egui::vec2(210.0,44.0))).clicked() { self.start(); }
+                if ui.add_enabled(enabled, egui::Button::new(egui::RichText::new(tr("Собрать APK","Build APK")).size(19.0).color(egui::Color32::WHITE)).fill(egui::Color32::from_rgb(35,105,185)).min_size(egui::vec2(240.0,48.0))).clicked() { self.start(); }
                 if self.running { ui.spinner(); ui.label(tr("Выполняется…","Working…")); }
                 if let Some(cancel) = &self.cancel_download {
                     if ui.button(tr("Отменить","Cancel")).clicked() { cancel.store(true,std::sync::atomic::Ordering::Relaxed); }
@@ -258,7 +278,7 @@ impl eframe::App for App {
             });
             egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
                 if self.log.is_empty() { ui.weak(tr("Здесь появятся сообщения сборки","Build messages will appear here")); }
-                else { ui.monospace(&self.log); }
+                else { ui.add(egui::Label::new(egui::RichText::new(&self.log).monospace().size(12.0)).selectable(true)); }
             });
         });
         if self.log.len() > 512 * 1024 {
@@ -271,7 +291,7 @@ impl eframe::App for App {
             if let Err(e) = settings::save(&current) { self.log.push_str(&format!("Settings: {e}\n")); }
             self.saved = Some(current);
         }
-        if self.running { ctx.request_repaint_after(std::time::Duration::from_millis(100)); }
+        if self.running { ctx.request_repaint_after(std::time::Duration::from_millis(150)); }
     }
 }
 fn main() -> eframe::Result<()> {

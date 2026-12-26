@@ -3,9 +3,10 @@ use eframe::egui;
 mod toolchain;
 mod provision;
 mod requirements;
+mod download;
 use std::{path::PathBuf, process::{Command, Stdio}, io::{BufRead, BufReader}, sync::mpsc, thread};
 
-enum Event { Log(String), Done(bool) }
+enum Event { Log(String), Done(bool), Progress(u64, Option<u64>) }
 #[derive(Default)]
 struct App {
     project: Option<PathBuf>,
@@ -15,8 +16,32 @@ struct App {
     log: String,
     rx: Option<mpsc::Receiver<Event>>,
     running: bool,
+    download_url: String,
+    download_sha: String,
+    download_java: bool,
+    cancel_download: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    progress: Option<(u64, Option<u64>)>,
 }
 impl App {
+    fn bootstrap(&mut self) {
+        let root = match download::root() { Ok(p) => p, Err(e) => { self.log.push_str(&e.to_string()); return; } };
+        let dest = root.join(if self.download_java { "jdk" } else { "android-sdk/cmdline-tools" }).join(if self.download_java { "managed" } else { "managed" });
+        let url = self.download_url.trim().to_owned();
+        let sha = self.download_sha.trim().to_owned();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.cancel_download = Some(cancel.clone());
+        self.progress = None;
+        let (tx, rx) = mpsc::channel();
+        self.rx = Some(rx);
+        self.running = true;
+        thread::spawn(move || {
+            let result = download::install_zip(&url, &sha, &dest, &cancel, |n, total| { let _ = tx.send(Event::Progress(n, total)); });
+            match result {
+                Ok(()) => { let _ = tx.send(Event::Log(format!("Installed at {}", dest.display()))); let _ = tx.send(Event::Done(true)); }
+                Err(e) => { let _ = tx.send(Event::Log(e.to_string())); let _ = tx.send(Event::Done(false)); }
+            }
+        });
+    }
     fn install_sdk(&mut self) {
         let Some(dir) = self.project.as_ref() else { return };
         let tools = toolchain::detect(dir);
@@ -82,7 +107,8 @@ impl eframe::App for App {
             for event in rx.try_iter() {
                 match event {
                     Event::Log(line) => { self.log.push_str(&line); self.log.push('\n'); }
-                    Event::Done(ok) => { self.running = false; self.log.push_str(if ok { "\nTASK SUCCESS\n" } else { "\nTASK FAILED\n" }); }
+                    Event::Progress(n, total) => { self.progress = Some((n, total)); }
+                    Event::Done(ok) => { self.running = false; self.cancel_download = None; self.log.push_str(if ok { "\nTASK SUCCESS\n" } else { "\nTASK FAILED\n" }); }
                 }
             }
         }
@@ -104,6 +130,24 @@ impl eframe::App for App {
             });
             if ui.add_enabled(!self.running && self.project.is_some(), egui::Button::new(if ru { "Собрать APK" } else { "Build APK" })).clicked() { self.start(); }
             if ui.add_enabled(!self.running && self.project.is_some(), egui::Button::new(if ru { "Установить зависимости SDK" } else { "Install SDK dependencies" })).clicked() { self.install_sdk(); }
+            ui.collapsing(if ru { "Установка инструментов (проверенный ZIP)" } else { "Install tools (verified ZIP)" }, |ui| {
+                ui.add_enabled_ui(!self.running, |ui| {
+                    ui.radio_value(&mut self.download_java, true, "JDK");
+                    ui.radio_value(&mut self.download_java, false, "Android Command-line Tools");
+                    ui.label("Official HTTPS URL");
+                    ui.text_edit_singleline(&mut self.download_url);
+                    ui.label("Trusted SHA-256");
+                    ui.text_edit_singleline(&mut self.download_sha);
+                    if ui.button(if ru { "Загрузить и установить" } else { "Download and install" }).clicked() { self.bootstrap(); }
+                });
+                if let Some((n, total)) = self.progress {
+                    ui.label(format!("{:.1} MiB", n as f64 / 1048576.0));
+                    if let Some(total) = total { if total > 0 { ui.add(egui::ProgressBar::new((n as f64 / total as f64) as f32)); } }
+                }
+                if let Some(cancel) = &self.cancel_download {
+                    if ui.button(if ru { "Отменить загрузку" } else { "Cancel download" }).clicked() { cancel.store(true, std::sync::atomic::Ordering::Relaxed); }
+                }
+            });
             if self.running { ui.spinner(); }
             ui.separator();
             egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| { ui.monospace(&self.log); });

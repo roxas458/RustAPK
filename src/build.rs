@@ -55,11 +55,19 @@ pub fn execute(dir: &Path, release: bool, cancel: &AtomicBool, tx: &Sender<Event
         tools = toolchain::detect(dir);
     }
     if tools.java.is_none() { return Err("JDK unavailable after setup".into()); }
-    let sdk = tools.sdk.as_ref().ok_or("Android SDK not found. Install verified command-line tools first.")?;
+    if tools.sdk.is_none() {
+        log(tx, "Resolving official Android command-line tools");
+        let (url, sha) = sources::android_tools()?;
+        let dest = download::root()?.join("android-sdk/cmdline-tools/managed");
+        download::install_zip(&url, &sha, &dest, cancel, |n,total| { let _ = tx.send(Event::Progress(n,total)); })?;
+        tools = toolchain::detect(dir);
+    }
+    let sdk = tools.sdk.as_ref().ok_or("Android SDK unavailable after setup")?;
     let packages = provision::missing(sdk, &req);
     if !packages.is_empty() {
         let manager = tools.sdkmanager.as_ref().ok_or("SDK Manager missing")?;
         let mut cmd = provision::install_command(manager, &packages);
+        cmd.arg(format!("--sdk_root={}", sdk.display()));
         tools.apply(&mut cmd);
         log(tx, "Installing SDK dependencies; licenses must already be accepted.");
         run(cmd, cancel, tx)?;

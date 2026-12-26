@@ -4,6 +4,7 @@ mod toolchain;
 mod provision;
 mod requirements;
 mod download;
+mod sources;
 use std::{path::PathBuf, process::{Command, Stdio}, io::{BufRead, BufReader}, sync::mpsc, thread};
 
 enum Event { Log(String), Done(bool), Progress(u64, Option<u64>) }
@@ -23,6 +24,28 @@ struct App {
     progress: Option<(u64, Option<u64>)>,
 }
 impl App {
+    fn prepare_java(&mut self) {
+        let Some(dir) = self.project.as_ref() else { return };
+        let tools = toolchain::detect(dir);
+        if tools.java.is_some() { self.log.push_str("Existing JDK detected. Compatibility still needs verification.\n"); return; }
+        let req = requirements::detect(dir);
+        let Some(major) = req.java_hint else { self.log.push_str("Cannot infer JDK version for this Gradle project.\n"); return; };
+        let root = match download::root() { Ok(p) => p, Err(e) => { self.log.push_str(&e.to_string()); return; } };
+        let dest = root.join("jdk/managed");
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.cancel_download = Some(cancel.clone());
+        self.progress = None;
+        let (tx, rx) = mpsc::channel();
+        self.rx = Some(rx);
+        self.running = true;
+        thread::spawn(move || {
+            let result = sources::temurin(major).and_then(|(url, sha)| download::install_zip(&url, &sha, &dest, &cancel, |n, total| { let _ = tx.send(Event::Progress(n, total)); }));
+            match result {
+                Ok(()) => { let _ = tx.send(Event::Log(format!("Temurin installed at {}", dest.display()))); let _ = tx.send(Event::Done(true)); }
+                Err(e) => { let _ = tx.send(Event::Log(e.to_string())); let _ = tx.send(Event::Done(false)); }
+            }
+        });
+    }
     fn bootstrap(&mut self) {
         let root = match download::root() { Ok(p) => p, Err(e) => { self.log.push_str(&e.to_string()); return; } };
         let dest = root.join(if self.download_java { "jdk" } else { "android-sdk/cmdline-tools" }).join(if self.download_java { "managed" } else { "managed" });
@@ -130,6 +153,7 @@ impl eframe::App for App {
             });
             if ui.add_enabled(!self.running && self.project.is_some(), egui::Button::new(if ru { "Собрать APK" } else { "Build APK" })).clicked() { self.start(); }
             if ui.add_enabled(!self.running && self.project.is_some(), egui::Button::new(if ru { "Установить зависимости SDK" } else { "Install SDK dependencies" })).clicked() { self.install_sdk(); }
+            if ui.add_enabled(!self.running && self.project.is_some(), egui::Button::new(if ru { "Подготовить Java" } else { "Prepare Java" })).clicked() { self.prepare_java(); }
             ui.collapsing(if ru { "Установка инструментов (проверенный ZIP)" } else { "Install tools (verified ZIP)" }, |ui| {
                 ui.add_enabled_ui(!self.running, |ui| {
                     ui.radio_value(&mut self.download_java, true, "JDK");

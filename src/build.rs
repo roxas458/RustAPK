@@ -55,10 +55,11 @@ pub fn execute(dir: &Path, release: bool, cancel: &AtomicBool, tx: &Sender<Event
         tools = toolchain::detect(dir);
     }
     if tools.java.is_none() { return Err("JDK unavailable after setup".into()); }
-    if tools.sdk.is_none() {
+    if tools.sdkmanager.is_none() {
         log(tx, "Resolving official Android command-line tools");
         let (url, sha) = sources::android_tools()?;
-        let dest = download::root()?.join("android-sdk/cmdline-tools/managed");
+        let sdk_root = match &tools.sdk { Some(p) => p.clone(), None => download::root()?.join("android-sdk") };
+        let dest = sdk_root.join("cmdline-tools/managed");
         download::install_zip(&url, &sha, &dest, cancel, |n,total| { let _ = tx.send(Event::Progress(n,total)); })?;
         tools = toolchain::detect(dir);
     }
@@ -76,8 +77,11 @@ pub fn execute(dir: &Path, release: bool, cancel: &AtomicBool, tx: &Sender<Event
     cmd.args(["/D", "/C", "gradlew.bat", if release {"assembleRelease"} else {"assembleDebug"}, "--console=plain", "--build-cache", "--no-daemon"]).current_dir(dir);
     tools.apply(&mut cmd);
     run(cmd, cancel, tx)?;
-    let found = artifacts(dir);
-    log(tx, format!("Found {} APK output(s), including existing outputs.", found.len()));
+    let found: Vec<_> = artifacts(dir).into_iter().filter(|p| {
+        let variant = if release { "release" } else { "debug" };
+        p.components().any(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case(variant)) || p.file_stem().map(|n| n.to_string_lossy().to_ascii_lowercase().ends_with(&format!("-{variant}"))).unwrap_or(false)
+    }).collect();
+    log(tx, format!("Found {} APK output(s), matching selected build mode (including cached outputs).", found.len()));
     let _ = tx.send(Event::Artifacts(found));
     Ok(())
 }

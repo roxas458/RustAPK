@@ -6,6 +6,7 @@ mod requirements;
 mod download;
 mod sources;
 mod build;
+mod settings;
 use std::{path::PathBuf, process::{Command, Stdio}, io::{BufRead, BufReader}, sync::mpsc, thread};
 
 enum Event { Log(String), Done(bool), Progress(u64, Option<u64>), Artifacts(Vec<PathBuf>) }
@@ -24,8 +25,13 @@ struct App {
     cancel_download: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     progress: Option<(u64, Option<u64>)>,
     artifacts: Vec<PathBuf>,
+    saved: Option<settings::Settings>,
 }
 impl App {
+    fn load() -> Self {
+        let saved = settings::load();
+        Self { project: saved.project.clone().filter(|p| p.is_dir()), release: saved.release, russian: saved.russian, light: saved.light, saved: Some(saved), ..Self::default() }
+    }
     fn prepare_java(&mut self) {
         let Some(dir) = self.project.as_ref() else { return };
         let tools = toolchain::detect(dir);
@@ -160,6 +166,8 @@ impl eframe::App for App {
         let ru = self.russian;
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("RustAPK 0.1.0");
+            ui.label(if ru { "Сборщик Android-приложений" } else { "Android application builder" });
+            ui.separator();
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.russian, "Русский");
                 ui.checkbox(&mut self.light, if ru { "Светлая тема" } else { "Light theme" });
@@ -180,9 +188,9 @@ impl eframe::App for App {
                 ui.add_enabled_ui(!self.running, |ui| {
                     ui.radio_value(&mut self.download_java, true, "JDK");
                     ui.radio_value(&mut self.download_java, false, "Android Command-line Tools");
-                    ui.label("Official HTTPS URL");
+                    ui.label(if ru { "Официальная HTTPS-ссылка" } else { "Official HTTPS URL" });
                     ui.text_edit_singleline(&mut self.download_url);
-                    ui.label("Trusted SHA-256");
+                    ui.label(if ru { "Доверенная SHA-256" } else { "Trusted SHA-256" });
                     ui.text_edit_singleline(&mut self.download_sha);
                     if ui.button(if ru { "Загрузить и установить" } else { "Download and install" }).clicked() { self.bootstrap(); }
                 });
@@ -211,9 +219,19 @@ impl eframe::App for App {
             ui.separator();
             egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| { ui.monospace(&self.log); });
         });
+        if self.log.len() > 512 * 1024 {
+            let mut cut = self.log.len() - 384 * 1024;
+            while !self.log.is_char_boundary(cut) { cut += 1; }
+            self.log.drain(..cut);
+        }
+        let current = settings::Settings { project: self.project.clone(), release: self.release, russian: self.russian, light: self.light };
+        if self.saved.as_ref() != Some(&current) {
+            if let Err(e) = settings::save(&current) { self.log.push_str(&format!("Settings: {e}\n")); }
+            self.saved = Some(current);
+        }
         if self.running { ctx.request_repaint_after(std::time::Duration::from_millis(100)); }
     }
 }
 fn main() -> eframe::Result<()> {
-    eframe::run_native("RustAPK", eframe::NativeOptions::default(), Box::new(|_| Ok(Box::new(App::default()))))
+    eframe::run_native("RustAPK", eframe::NativeOptions::default(), Box::new(|_| Ok(Box::new(App::load()))))
 }

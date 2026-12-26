@@ -162,62 +162,104 @@ impl eframe::App for App {
                 }
             }
         }
-        ctx.set_visuals(if self.light { egui::Visuals::light() } else { egui::Visuals::dark() });
         let ru = self.russian;
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("RustAPK 0.1.0");
-            ui.label(if ru { "Сборщик Android-приложений" } else { "Android application builder" });
-            ui.separator();
+        let tr = |a: &'static str,b: &'static str| if ru { a } else { b };
+        let mut visuals = if self.light { egui::Visuals::light() } else { egui::Visuals::dark() };
+        visuals.selection.bg_fill = egui::Color32::from_rgb(39,112,185);
+        ctx.set_visuals(visuals);
+        egui::TopBottomPanel::top("header").show(ctx, |ui| {
+            ui.add_space(10.0);
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.russian, "Русский");
-                ui.checkbox(&mut self.light, if ru { "Светлая тема" } else { "Light theme" });
-            });
-            if ui.add_enabled(!self.running, egui::Button::new(if ru { "Открыть проект" } else { "Open project" })).clicked() {
-                if let Some(p) = rfd::FileDialog::new().pick_folder() { self.log = toolchain::detect(&p).report(); self.project = Some(p); }
-            }
-            if let Some(p) = &self.project { ui.label(p.display().to_string()); }
-            ui.add_enabled_ui(!self.running, |ui| {
-                ui.radio_value(&mut self.release, false, "Debug");
-                ui.radio_value(&mut self.release, true, "Release");
-            });
-            if ui.add_enabled(!self.running && self.project.is_some(), egui::Button::new(if ru { "Собрать APK" } else { "Build APK" })).clicked() { self.start(); }
-            if ui.add_enabled(!self.running && self.project.is_some(), egui::Button::new(if ru { "Установить зависимости SDK" } else { "Install SDK dependencies" })).clicked() { self.install_sdk(); }
-            if ui.add_enabled(!self.running && self.project.is_some(), egui::Button::new(if ru { "Просмотреть лицензии SDK" } else { "Review SDK licenses" })).clicked() { self.review_licenses(); }
-            if ui.add_enabled(!self.running && self.project.is_some(), egui::Button::new(if ru { "Подготовить Java" } else { "Prepare Java" })).clicked() { self.prepare_java(); }
-            ui.collapsing(if ru { "Установка инструментов (проверенный ZIP)" } else { "Install tools (verified ZIP)" }, |ui| {
-                ui.add_enabled_ui(!self.running, |ui| {
-                    ui.radio_value(&mut self.download_java, true, "JDK");
-                    ui.radio_value(&mut self.download_java, false, "Android Command-line Tools");
-                    ui.label(if ru { "Официальная HTTPS-ссылка" } else { "Official HTTPS URL" });
-                    ui.text_edit_singleline(&mut self.download_url);
-                    ui.label(if ru { "Доверенная SHA-256" } else { "Trusted SHA-256" });
-                    ui.text_edit_singleline(&mut self.download_sha);
-                    if ui.button(if ru { "Загрузить и установить" } else { "Download and install" }).clicked() { self.bootstrap(); }
+                ui.heading("RustAPK");
+                ui.weak("0.1.0");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.checkbox(&mut self.light, tr("Светлая тема","Light theme"));
+                    ui.checkbox(&mut self.russian, "Русский");
                 });
-                if let Some((n, total)) = self.progress {
-                    ui.label(format!("{:.1} MiB", n as f64 / 1048576.0));
-                    if let Some(total) = total { if total > 0 { ui.add(egui::ProgressBar::new((n as f64 / total as f64) as f32)); } }
-                }
+            });
+            ui.label(tr("Сборка Android-приложений","Android application builder"));
+            ui.add_space(10.0);
+        });
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
+            ui.spacing_mut().button_padding = egui::vec2(12.0, 7.0);
+            ui.heading(tr("Проект","Project"));
+            ui.group(|ui| {
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(!self.running, egui::Button::new(tr("Выбрать папку","Choose folder"))).clicked() {
+                        if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                            self.log = toolchain::detect(&p).report();
+                            self.project = Some(p);
+                            self.artifacts.clear();
+                        }
+                    }
+                    ui.label(self.project.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| tr("Проект не выбран","No project selected").into()));
+                });
+                ui.add_enabled_ui(!self.running, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(tr("Режим сборки","Build mode"));
+                        ui.radio_value(&mut self.release,false,"Debug");
+                        ui.radio_value(&mut self.release,true,"Release");
+                    });
+                });
+            });
+            ui.heading(tr("Окружение","Environment"));
+            ui.group(|ui| {
+                // Use cached detection output instead of scanning the disk every frame.
+                if self.project.is_none() { ui.weak(tr("Выберите проект для проверки JDK, SDK и Gradle","Select a project to inspect JDK, SDK and Gradle")); }
+                else if self.running { ui.weak(tr("Выполняется операция","Operation in progress")); }
+                else { ui.label(tr("Сведения об окружении доступны в журнале","Environment details are available in the log")); }
+                ui.horizontal_wrapped(|ui| {
+                    let enabled = !self.running && self.project.is_some();
+                    if ui.add_enabled(enabled,egui::Button::new(tr("Проверить окружение","Inspect environment"))).clicked() {
+                        if let Some(p) = &self.project { self.log = format!("{}\\nGradle: {:?}",toolchain::detect(p).report(),requirements::detect(p).gradle); }
+                    }
+                    if ui.add_enabled(enabled,egui::Button::new(tr("Подготовить Java","Prepare Java"))).clicked() { self.prepare_java(); }
+                    if ui.add_enabled(enabled,egui::Button::new(tr("Пакеты SDK","SDK packages"))).clicked() { self.install_sdk(); }
+                    if ui.add_enabled(enabled,egui::Button::new(tr("Лицензии SDK","SDK licenses"))).clicked() { self.review_licenses(); }
+                });
+            });
+            ui.horizontal(|ui| {
+                let enabled = !self.running && self.project.is_some();
+                if ui.add_enabled(enabled, egui::Button::new(egui::RichText::new(tr("Собрать APK","Build APK")).size(19.0)).min_size(egui::vec2(210.0,44.0))).clicked() { self.start(); }
+                if self.running { ui.spinner(); ui.label(tr("Выполняется…","Working…")); }
                 if let Some(cancel) = &self.cancel_download {
-                    if ui.button(if ru { "Отменить загрузку" } else { "Cancel download" }).clicked() { cancel.store(true, std::sync::atomic::Ordering::Relaxed); }
+                    if ui.button(tr("Отменить","Cancel")).clicked() { cancel.store(true,std::sync::atomic::Ordering::Relaxed); }
                 }
             });
-            if self.running { ui.spinner(); }
-            if let Some(cancel) = &self.cancel_download {
-                if ui.button(if ru { "Отменить операцию" } else { "Cancel operation" }).clicked() { cancel.store(true, std::sync::atomic::Ordering::Relaxed); }
+            if self.running {
+                if let Some((n,Some(total))) = self.progress {
+                    if total > 0 { ui.add(egui::ProgressBar::new((n as f64 / total as f64).clamp(0.0,1.0) as f32).show_percentage()); }
+                } else { ui.weak(tr("Подготовка или сборка: точный процент неизвестен","Preparing or building: exact progress unavailable")); }
             }
+            ui.collapsing(tr("Дополнительные инструменты","Advanced tools"), |ui| {
+                ui.add_enabled_ui(!self.running, |ui| {
+                    ui.horizontal(|ui| { ui.radio_value(&mut self.download_java,true,"JDK"); ui.radio_value(&mut self.download_java,false,"Android SDK"); });
+                    ui.label(tr("Официальная HTTPS-ссылка","Official HTTPS URL"));
+                    ui.text_edit_singleline(&mut self.download_url);
+                    ui.label("SHA-256");
+                    ui.text_edit_singleline(&mut self.download_sha);
+                    if ui.button(tr("Загрузить ZIP","Download ZIP")).clicked() { self.bootstrap(); }
+                });
+            });
             for apk in &self.artifacts {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(apk.display().to_string());
-                    if ui.button(if ru { "Открыть папку" } else { "Open folder" }).clicked() {
-                        if let Some(parent) = apk.parent() {
-                            if let Err(e) = Command::new("explorer.exe").arg(parent).spawn() { self.log.push_str(&e.to_string()); }
-                        }
+                    if ui.button(tr("Открыть папку","Open folder")).clicked() {
+                        if let Some(parent) = apk.parent() { let _ = Command::new("explorer.exe").arg(parent).spawn(); }
                     }
                 });
             }
             ui.separator();
-            egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| { ui.monospace(&self.log); });
+            ui.horizontal(|ui| {
+                ui.heading(tr("Журнал","Build log"));
+                if ui.button(tr("Копировать","Copy")).clicked() { ctx.copy_text(self.log.clone()); }
+                if ui.button(tr("Очистить","Clear")).clicked() { self.log.clear(); }
+            });
+            egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
+                if self.log.is_empty() { ui.weak(tr("Здесь появятся сообщения сборки","Build messages will appear here")); }
+                else { ui.monospace(&self.log); }
+            });
         });
         if self.log.len() > 512 * 1024 {
             let mut cut = self.log.len() - 384 * 1024;
@@ -233,5 +275,5 @@ impl eframe::App for App {
     }
 }
 fn main() -> eframe::Result<()> {
-    eframe::run_native("RustAPK", eframe::NativeOptions::default(), Box::new(|_| Ok(Box::new(App::load()))))
+    eframe::run_native("RustAPK", eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([900.0,650.0]).with_min_inner_size([700.0,500.0]), ..Default::default() }, Box::new(|cc| { let mut style = (*cc.egui_ctx.style()).clone(); for font in style.text_styles.values_mut() { font.size += 2.0; } cc.egui_ctx.set_style(style); Ok(Box::new(App::load())) }))
 }

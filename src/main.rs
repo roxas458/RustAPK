@@ -2,6 +2,7 @@
 use eframe::egui;
 mod toolchain;
 mod provision;
+mod requirements;
 use std::{path::PathBuf, process::{Command, Stdio}, io::{BufRead, BufReader}, sync::mpsc, thread};
 
 enum Event { Log(String), Done(bool) }
@@ -23,8 +24,11 @@ impl App {
             self.log.push_str("Android SDK command-line tools not detected. Bootstrap installation is not available yet.\n");
             return;
         };
-        let packages = provision::missing(sdk);
-        if packages.is_empty() { self.log.push_str("API 35 package set already installed.\n"); return; }
+        let req = requirements::detect(dir);
+        self.log.push_str(&format!("Project requirements: {:?}\n", req));
+        if req.compile_sdk.is_none() { self.log.push_str("compileSdk is unresolved; configure the project or install its platform manually.\n"); return; }
+        let packages = provision::missing(sdk, &req);
+        if packages.is_empty() { self.log.push_str("Detected SDK packages already installed.\n"); return; }
         let mut cmd = provision::install_command(manager, &packages);
         tools.apply(&mut cmd);
         self.run_command(cmd);
@@ -99,7 +103,7 @@ impl eframe::App for App {
                 ui.radio_value(&mut self.release, true, "Release");
             });
             if ui.add_enabled(!self.running && self.project.is_some(), egui::Button::new(if ru { "Собрать APK" } else { "Build APK" })).clicked() { self.start(); }
-            if ui.add_enabled(!self.running && self.project.is_some(), egui::Button::new(if ru { "Установить SDK API 35" } else { "Install SDK API 35" })).clicked() { self.install_sdk(); }
+            if ui.add_enabled(!self.running && self.project.is_some(), egui::Button::new(if ru { "Установить зависимости SDK" } else { "Install SDK dependencies" })).clicked() { self.install_sdk(); }
             if self.running { ui.spinner(); }
             ui.separator();
             egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| { ui.monospace(&self.log); });

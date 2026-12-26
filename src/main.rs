@@ -5,9 +5,10 @@ mod provision;
 mod requirements;
 mod download;
 mod sources;
+mod build;
 use std::{path::PathBuf, process::{Command, Stdio}, io::{BufRead, BufReader}, sync::mpsc, thread};
 
-enum Event { Log(String), Done(bool), Progress(u64, Option<u64>) }
+enum Event { Log(String), Done(bool), Progress(u64, Option<u64>), Artifacts(Vec<PathBuf>) }
 #[derive(Default)]
 struct App {
     project: Option<PathBuf>,
@@ -22,6 +23,7 @@ struct App {
     download_java: bool,
     cancel_download: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     progress: Option<(u64, Option<u64>)>,
+    artifacts: Vec<PathBuf>,
 }
 impl App {
     fn prepare_java(&mut self) {
@@ -83,18 +85,20 @@ impl App {
     }
     fn start(&mut self) {
         let Some(dir) = self.project.clone() else { return };
-        let task = if self.release { "assembleRelease" } else { "assembleDebug" };
-        if !dir.join("gradlew.bat").is_file() {
-            self.log.push_str("Gradle Wrapper (gradlew.bat) not found.\n");
-            return;
-        }
-        let tools = toolchain::detect(&dir);
-        self.log = tools.report();
-        let mut cmd = Command::new("cmd.exe");
-        tools.apply(&mut cmd);
-        cmd.args(["/D", "/C", "gradlew.bat", task, "--console=plain", "--build-cache"])
-            .current_dir(dir).stdout(Stdio::piped()).stderr(Stdio::piped());
-        self.run_command(cmd);
+        let release = self.release;
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.cancel_download = Some(cancel.clone());
+        self.progress = None;
+        self.artifacts.clear();
+        self.log.clear();
+        let (tx, rx) = mpsc::channel();
+        self.rx = Some(rx);
+        self.running = true;
+        thread::spawn(move || {
+            let result = build::execute(&dir, release, &cancel, &tx);
+            if let Err(e) = &result { let _ = tx.send(Event::Log(e.to_string())); }
+            let _ = tx.send(Event::Done(result.is_ok()));
+        });
     }
     fn run_command(&mut self, mut cmd: Command) {
         let (tx, rx) = mpsc::channel();
@@ -130,6 +134,7 @@ impl eframe::App for App {
             for event in rx.try_iter() {
                 match event {
                     Event::Log(line) => { self.log.push_str(&line); self.log.push('\n'); }
+                    Event::Artifacts(paths) => { self.artifacts = paths; }
                     Event::Progress(n, total) => { self.progress = Some((n, total)); }
                     Event::Done(ok) => { self.running = false; self.cancel_download = None; self.log.push_str(if ok { "\nTASK SUCCESS\n" } else { "\nTASK FAILED\n" }); }
                 }
@@ -173,6 +178,19 @@ impl eframe::App for App {
                 }
             });
             if self.running { ui.spinner(); }
+            if let Some(cancel) = &self.cancel_download {
+                if ui.button(if ru { "Отменить операцию" } else { "Cancel operation" }).clicked() { cancel.store(true, std::sync::atomic::Ordering::Relaxed); }
+            }
+            for apk in &self.artifacts {
+                ui.horizontal(|ui| {
+                    ui.label(apk.display().to_string());
+                    if ui.button(if ru { "Открыть папку" } else { "Open folder" }).clicked() {
+                        if let Some(parent) = apk.parent() {
+                            if let Err(e) = Command::new("explorer.exe").arg(parent).spawn() { self.log.push_str(&e.to_string()); }
+                        }
+                    }
+                });
+            }
             ui.separator();
             egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| { ui.monospace(&self.log); });
         });

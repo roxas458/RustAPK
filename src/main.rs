@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use eframe::egui;
+mod toolchain;
 use std::{path::PathBuf, process::{Command, Stdio}, io::{BufRead, BufReader}, sync::mpsc, thread};
 
 enum Event { Log(String), Done(bool) }
@@ -21,12 +22,14 @@ impl App {
             self.log.push_str("Gradle Wrapper (gradlew.bat) not found.\n");
             return;
         }
+        let tools = toolchain::detect(&dir);
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         self.running = true;
-        self.log.clear();
+        self.log = tools.report();
         thread::spawn(move || {
             let mut cmd = Command::new("cmd.exe");
+            tools.apply(&mut cmd);
             cmd.args(["/D", "/C", "gradlew.bat", task, "--console=plain", "--build-cache"])
                 .current_dir(dir).stdout(Stdio::piped()).stderr(Stdio::piped());
             #[cfg(windows)]
@@ -71,7 +74,7 @@ impl eframe::App for App {
                 ui.checkbox(&mut self.light, if ru { "Светлая тема" } else { "Light theme" });
             });
             if ui.add_enabled(!self.running, egui::Button::new(if ru { "Открыть проект" } else { "Open project" })).clicked() {
-                if let Some(p) = rfd::FileDialog::new().pick_folder() { self.project = Some(p); }
+                if let Some(p) = rfd::FileDialog::new().pick_folder() { self.log = toolchain::detect(&p).report(); self.project = Some(p); }
             }
             if let Some(p) = &self.project { ui.label(p.display().to_string()); }
             ui.add_enabled_ui(!self.running, |ui| {
